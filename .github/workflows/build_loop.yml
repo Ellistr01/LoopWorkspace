@@ -3,8 +3,14 @@ run-name: Build Loop (${{ github.ref_name }})
 on:
   workflow_dispatch:
   schedule:
-    # Check upstream every four hours. SCHEDULED_BUILD=false skips the periodic rebuild.
+    # Check the official dev branch every four hours, including overnight.
     - cron: "17 */4 * * *"
+    # Keep the official second-Sunday maintenance window.
+    - cron: "33 7 * * 0"
+
+concurrency:
+  group: loop-build-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   GH_PAT: ${{ secrets.GH_PAT }}
@@ -20,12 +26,37 @@ jobs:
     name: Check status to decide whether to build
     permissions:
       contents: write
+      actions: read
     outputs:
       NEW_COMMITS: ${{ steps.sync.outputs.has_new_commits }}
       IS_SECOND_IN_MONTH: ${{ steps.date-check.outputs.is_second_instance }}
 
     # Check GH_PAT, sync repository, check day in month
     steps:
+
+      - name: Decide if monthly maintenance is due
+        id: date-check
+        env:
+          CRON: ${{ github.event.schedule }}
+          MAINTENANCE_ENABLED: ${{ vars.SCHEDULED_BUILD }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          due=false
+          day=$(date -u +%-d)
+          if [[ "$CRON" == '33 7 * * 0' && "${MAINTENANCE_ENABLED:-}" != 'false' && "$day" -ge 8 && "$day" -le 14 ]]; then
+            # Unchanged-code runs are cancelled below, so successful runs of this workflow represent builds.
+            last_success=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/build_loop.yml/runs" \
+              -f branch="$GITHUB_REF_NAME" -f status=success -F per_page=1 \
+              --jq '.workflow_runs[0].updated_at // empty')
+            cutoff=$(date -u -d '14 days ago' +%Y-%m-%dT%H:%M:%SZ)
+            if [[ -z "$last_success" || "$last_success" < "$cutoff" ]]; then
+              due=true
+            else
+              echo "TestFlight was refreshed within 14 days; skipping monthly maintenance."
+            fi
+          fi
+          echo "is_second_instance=$due" >> "$GITHUB_OUTPUT"
 
       - name: Access
         id: workflow-permission
@@ -98,7 +129,9 @@ jobs:
       - name: Sync upstream changes
         if: | # do not run the upstream sync action on the upstream repository
           steps.workflow-permission.outputs.has_permission == 'true' &&
-          vars.SCHEDULED_SYNC != 'false' && github.repository_owner != 'LoopKit'
+          vars.SCHEDULED_SYNC != 'false' && github.repository_owner != 'LoopKit' &&
+          (github.event_name != 'schedule' || github.event.schedule == '17 */4 * * *' ||
+            steps.date-check.outputs.is_second_instance == 'true')
         id: sync
         uses: aormsby/Fork-Sync-With-Upstream-action@v3.4.2
         with:
@@ -136,17 +169,6 @@ jobs:
           echo "If you want to enable automatic builds and updates for your Loop, please follow the instructions \
                 under the following path <code>LoopWorkspace/fastlane/testflight.md</code>." >> $GITHUB_STEP_SUMMARY
 
-      # Set a logic flag if this is the second instance of this day-of-week in this month
-      - name: Check if this is the second time this day-of-week happens this month
-        id: date-check
-        run: |
-          DAY_OF_MONTH=$(date +%-d)
-          WEEK_OF_MONTH=$(( ($(date +%-d) - 1) / 7 + 1 ))
-          if [[ $WEEK_OF_MONTH -eq 2 ]]; then
-            echo "is_second_instance=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "is_second_instance=false" >> "$GITHUB_OUTPUT"
-          fi
 
   # When a scheduled run finds nothing new to build, cancel the run so it shows
   # as "cancelled" instead of "success" — a green check should always mean a
