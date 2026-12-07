@@ -1,0 +1,29 @@
+name: Loop dispatch smoke test
+run-name: Loop smoke (${{ inputs.correlation_id }})
+on:
+  workflow_dispatch:
+    inputs:
+      correlation_id:
+        description: "Test slot correlation ID"
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  acknowledge:
+    if: github.repository == 'Ellistr01/LoopWorkspace' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 2
+    steps:
+      - name: Acknowledge the dry-run dispatch
+        env:
+          CORRELATION_ID: ${{ inputs.correlation_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$CORRELATION_ID" =~ ^loop-smoke-[0-9]{10,13}-[0-5]$ ]]; then
+            echo "::error::Unexpected test correlation format"
+            exit 2
+          fi
+          printf 'Dry-run dispatch received: %s\n' "$CORRELATION_ID"
