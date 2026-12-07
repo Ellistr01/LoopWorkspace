@@ -1,0 +1,82 @@
+name: One-off Loop TestFlight build
+run-name: One-off Loop TestFlight build (upstream 2e1a7e8)
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: loop-build-refs/heads/dev
+  cancel-in-progress: false
+
+env:
+  MATCH_READONLY: "true"
+  FASTLANE_SKIP_UPDATE_CHECK: "true"
+
+jobs:
+  build:
+    name: Build approved upstream commit and upload to TestFlight
+    if: github.ref == 'refs/heads/dev'
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - name: Select Xcode version
+        run: "sudo xcode-select --switch /Applications/Xcode_27.1.app/Contents/Developer"
+
+      - name: Checkout exact official source, without any widget customization
+        uses: actions/checkout@v5
+        with:
+          repository: LoopKit/LoopWorkspace
+          ref: 2e1a7e88d53fc5bb94561dac90720c07f3a5ad98
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Verify source and absence of the experimental widget
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 2e1a7e88d53fc5bb94561dac90720c07f3a5ad98
+          test -d TandemKit/TandemKit.xcodeproj
+          test ! -e patches/lock-screen-glucose.patch
+          ! git -C Loop grep -q 'struct LockScreenGlucoseWidget'
+
+      - name: Install Project Dependencies
+        run: bundle install
+
+      # Patch Fastlane Match to not print tables
+      - name: Patch Match Tables
+        run: |
+          TABLE_PRINTER_PATH=$(ruby -e 'puts Gem::Specification.find_by_name("fastlane").gem_dir')/match/lib/match/table_printer.rb
+          if [ -f "$TABLE_PRINTER_PATH" ]; then
+            sed -i "" "/puts(Terminal::Table.new(params))/d" "$TABLE_PRINTER_PATH"
+          else
+            echo "table_printer.rb not found"
+            exit 1
+          fi
+
+      # Sync the GitHub runner clock with the Windows time server (workaround as suggested in https://github.com/actions/runner/issues/2996)
+      - name: Sync clock
+        run: sudo sntp -sS time.windows.com
+
+      # Build signed Loop IPA file
+      - name: Fastlane Build & Archive
+        run: bundle exec fastlane build_loop
+        env:
+          TEAMID: ${{ secrets.TEAMID }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          FASTLANE_KEY_ID: ${{ secrets.FASTLANE_KEY_ID }}
+          FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
+          FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+
+      # Upload to TestFlight
+      - name: Fastlane upload to TestFlight
+        run: bundle exec fastlane release
+        env:
+          TEAMID: ${{ secrets.TEAMID }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          FASTLANE_KEY_ID: ${{ secrets.FASTLANE_KEY_ID }}
+          FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
+          FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+
