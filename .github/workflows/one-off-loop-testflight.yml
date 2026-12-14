@@ -1,7 +1,9 @@
 name: One-off Loop TestFlight build
 run-name: One-off Loop TestFlight build (upstream b5bcc62)
 on:
-  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths: ['.github/workflows/one-off-loop-testflight.yml']
 
 permissions:
   contents: read
@@ -17,7 +19,7 @@ env:
 jobs:
   build:
     name: Build approved upstream commit and upload to TestFlight
-    if: github.ref == 'refs/heads/dev'
+    if: github.ref == 'refs/heads/dev' && github.event.before == '1942042a07c6aee22aa0cb155e851f129817973f'
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
